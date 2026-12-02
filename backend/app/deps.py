@@ -6,6 +6,7 @@ so RLS is a second, independent barrier."""
 from dataclasses import dataclass
 from uuid import UUID
 
+import httpx
 from fastapi import Depends, Header, HTTPException, Request
 
 from .config import get_settings
@@ -52,26 +53,63 @@ class Ctx:
 def current_user(authorization: str | None = Header(None)) -> User:
     if not authorization or not authorization.lower().startswith("bearer "):
         raise HTTPException(401, "Not authenticated")
-    claims = decode_token(authorization[7:].strip())
+    access_token = authorization[7:].strip()
+    claims = decode_token(access_token)
     s = get_settings()
-    with system_tx() as tx:
-        if s.auth_mode == "supabase":
-            email = (claims.get("email") or "").lower()
-            if not email:
-                raise HTTPException(401, "Token has no email claim")
-            row = tx.one("select * from users where email = %s", [email])
-            if not row:
-                meta = claims.get("user_metadata") or {}
-                row = tx.one("insert into users (id, email, full_name) values (%s,%s,%s) returning *",
-                             [claims["sub"], email, str(meta.get("full_name") or "")[:120]])
-        else:
+    if s.auth_mode == "supabase":
+        subject = claims.get("sub")
+        try:
+            subject = str(UUID(str(subject)))
+        except (TypeError, ValueError):
+            raise HTTPException(401, "Invalid token subject")
+        with system_tx() as tx:
+            row = tx.one("select * from users where id = %s", [subject])
+        if not row:
+            identity = _verified_supabase_identity(access_token, claims)
+            email = identity["email"].lower()
+            with system_tx() as tx:
+                row = tx.one("select * from users where email = %s", [email])
+                if not row:
+                    meta = claims.get("user_metadata") or {}
+                    row = tx.one("insert into users (id, email, full_name) values (%s,%s,%s) "
+                                 "on conflict (email) do nothing returning *",
+                                 [subject, email, str(meta.get("full_name") or "")[:120]])
+                    if not row:  # A concurrent first login may have inserted the same verified account.
+                        row = tx.one("select * from users where email = %s", [email])
+    else:
+        with system_tx() as tx:
             row = tx.one("select * from users where id = %s", [claims.get("sub")])
-            if not row:
-                raise HTTPException(401, "Account no longer exists")
-        if row["email"].lower() in s.admin_emails:
-            tx.q("insert into platform_admins (user_id) values (%s) on conflict do nothing", [row["id"]])
+    if not row:
+        raise HTTPException(401, "Account no longer exists")
+    with system_tx() as tx:
         is_admin = tx.one("select 1 from platform_admins where user_id = %s", [row["id"]]) is not None
     return User(str(row["id"]), row["email"], row["full_name"], is_admin)
+
+
+def _verified_supabase_identity(access_token: str, claims: dict) -> dict:
+    """Require Supabase itself to confirm both subject and email before linking by email."""
+    settings = get_settings()
+    if not settings.supabase_url or not settings.supabase_anon_key:
+        raise HTTPException(503, "Verified account linking is not configured")
+    try:
+        response = httpx.get(
+            f"{settings.supabase_url.rstrip('/')}/auth/v1/user",
+            headers={"apikey": settings.supabase_anon_key, "Authorization": f"Bearer {access_token}"},
+            timeout=5,
+            follow_redirects=False,
+        )
+        identity = response.json() if response.status_code == 200 else {}
+    except (httpx.HTTPError, ValueError):
+        raise HTTPException(503, "Could not verify the external account")
+    if not isinstance(identity, dict):
+        raise HTTPException(401, "A verified account is required")
+    email = str(identity.get("email") or "").lower()
+    if (str(identity.get("id") or "") != str(claims.get("sub") or "")
+            or not email
+            or email != str(claims.get("email") or "").lower()
+            or not identity.get("email_confirmed_at")):
+        raise HTTPException(401, "A verified account is required")
+    return identity
 
 
 def tenant_ctx(request: Request, user: User = Depends(current_user),

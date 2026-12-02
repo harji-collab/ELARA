@@ -42,7 +42,9 @@ python -m venv .venv && source .venv/bin/activate        # Windows: .venv\Script
 pip install -r requirements-dev.txt
 cp .env.example .env                                     # defaults work with the docker database
 python -m app.migrate                                    # creates schema, RLS policies, plans
-python -m app.seed                                       # demo business + platform admin (prints the logins)
+# Optional demo seed: explicitly set ENV=development, DEMO_OWNER_EMAIL and DEMO_OWNER_PASSWORD first.
+# Seed refuses production and never grants platform-admin access.
+python -m app.seed
 uvicorn app.main:app --reload --port 8000
 
 # 3. Frontend (new terminal)
@@ -51,13 +53,6 @@ npm install
 cp .env.example .env
 npm run dev                                              # http://localhost:5173
 ```
-
-Demo logins created by `python -m app.seed` (local development only):
-
-| Role | Email | Password |
-|---|---|---|
-| Business owner | `demo.owner@example.com` | `demo12345` |
-| Platform admin | `platform.admin@example.com` | `admin12345!` |
 
 Open **Test agent** in the dashboard and try `Anna, Chennai la 50 lakhs budget ku 2BHK irukka?`
 

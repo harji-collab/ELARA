@@ -106,7 +106,8 @@ def handle_inbound(tenant_id: str, channel: str, phone: str, text: str = "", msg
         tx.q("update conversations set last_message_at = now(), last_customer_message_at = now() where id = %s", [conv["id"]])
         tx.q("update customers set language = %s where id = %s", [lang, customer["id"]])
         if flagged:
-            audit(tx, "security.prompt_injection_suspected", actor_type="system", target=str(conv["id"]), meta={"excerpt": text[:200]})
+            audit(tx, "security.prompt_injection_suspected", actor_type="system", target=str(conv["id"]),
+                  meta={"message_length": len(text)})
         conv_id = str(conv["id"])
 
         # --- consent

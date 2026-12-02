@@ -36,3 +36,26 @@ def test_super_admin_bootstrap_and_gate(client, root):
     assert root.get("/api/me").json()["is_platform_admin"] is True
     assert root.get("/api/admin/overview").status_code == 200
     assert register(client).get("/api/admin/overview").status_code == 403
+
+
+def test_registration_cannot_promote_matching_admin_email(client, monkeypatch):
+    from app.db import system_tx
+
+    email = "unverified-admin-claim@example.com"
+    monkeypatch.setenv("SUPER_ADMIN_EMAILS", email)  # Legacy setting must have no effect.
+    acc = register(client, email)
+    assert acc.get("/api/me").json()["is_platform_admin"] is False
+    with system_tx() as tx:
+        assert tx.one("select 1 from platform_admins p join users u on u.id = p.user_id where u.email = %s", [email]) is None
+
+
+def test_explicit_admin_provisioning_preserves_existing_account(client):
+    from app.provision_admin import provision_platform_admin
+
+    acc = register(client, "operator-provisioned@example.com")
+    user_id = acc.get("/api/me").json()["id"]
+    provision_platform_admin(user_id)
+    assert acc.get("/api/me").json()["is_platform_admin"] is True
+    # Repeating the controlled operation is safe and does not alter credentials or account identity.
+    provision_platform_admin(user_id)
+    assert acc.get("/api/me").json()["id"] == user_id

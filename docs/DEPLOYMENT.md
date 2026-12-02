@@ -33,20 +33,32 @@ Set these environment variables:
 | `DATABASE_URL` | Supabase URI from step 1 |
 | `AUTH_MODE` | `supabase` |
 | `SUPABASE_URL` | `https://<project>.supabase.co` |
+| `SUPABASE_ANON_KEY` | The project's public anon/publishable key; required for verified legacy account linking when Supabase Auth is selected |
 | `SUPABASE_JWT_SECRET` | Only for older projects that sign with a shared secret; otherwise leave empty |
 | `ENCRYPTION_KEY` | `python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"` |
 | `JWT_SECRET` | Any long random string |
 | `CORS_ORIGINS` | Your Vercel URL, e.g. `https://app.example.com` |
 | `PUBLIC_API_URL` | The API's public URL |
-| `SUPER_ADMIN_EMAILS` | Your email; you become platform admin on first login |
 | `GEMINI_API_KEY`, `GEMINI_MODEL` | From Google AI Studio. Confirm the current model id in Google's model list |
 | `WHATSAPP_VERIFY_TOKEN`, `WHATSAPP_APP_SECRET`, `WHATSAPP_GRAPH_VERSION` | See step 4 |
 | `CRON_SECRET` | Random string (optional external cron) |
 
-The API refuses to start in production if `JWT_SECRET`, `ENCRYPTION_KEY`, `SUPABASE_URL` or
-`WHATSAPP_APP_SECRET` are missing. Health check: `GET /api/health`.
+The API refuses to start in production if `JWT_SECRET`, `ENCRYPTION_KEY`, `WHATSAPP_APP_SECRET`, or
+the Supabase URL/public key when `AUTH_MODE=supabase` are missing. Health check: `GET /api/health`.
 
 Keep `ENCRYPTION_KEY` safe and unchanged: it decrypts every business's WhatsApp token.
+
+### Platform administrator provisioning
+
+Platform admin privileges are never granted by registration or login, and an email match alone is not trusted.
+After the administrator account already exists, verify the account owner's identity out of band, obtain that
+account's user UUID, then run `ENV=production python -m app.provision_admin <user-uuid>` from the backend
+service shell and type the UUID when prompted. This command only grants the role to an existing account; it
+does not create accounts or change passwords. Existing rows in `platform_admins` are preserved.
+
+Demo seeding is separate: `python -m app.seed` requires the process environment to explicitly set
+`ENV=development` or `ENV=test`, plus operator-supplied `DEMO_OWNER_EMAIL` and `DEMO_OWNER_PASSWORD`.
+It refuses production and never creates a platform administrator or prints credentials.
 
 ## 3. Frontend on Vercel
 

@@ -18,14 +18,26 @@ from .config import get_settings
 
 # ------------------------------------------------------------------ passwords & tokens
 def hash_password(pw: str) -> str:
-    return bcrypt.hashpw(pw.encode()[:72], bcrypt.gensalt()).decode()
+    """Hash the full UTF-8 password without bcrypt's silent 72-byte truncation."""
+    raw = pw.encode("utf-8")
+    if len(raw) > 1024:
+        raise ValueError("Password is too long")
+    material = hashlib.sha256(b"elara-password-v1\0" + raw).digest()
+    return "$elara-sha256$" + bcrypt.hashpw(material, bcrypt.gensalt()).decode()
 
 
 def verify_password(pw: str, hashed: str | None) -> bool:
     if not hashed:
         return False
     try:
-        return bcrypt.checkpw(pw.encode()[:72], hashed.encode())
+        raw = pw.encode("utf-8")
+        if len(raw) > 1024:
+            return False
+        if hashed.startswith("$elara-sha256$"):
+            material = hashlib.sha256(b"elara-password-v1\0" + raw).digest()
+            return bcrypt.checkpw(material, hashed.removeprefix("$elara-sha256$").encode())
+        # Existing accounts retain login compatibility; newly created hashes use the versioned scheme above.
+        return bcrypt.checkpw(raw[:72], hashed.encode())
     except ValueError:
         return False
 
@@ -103,12 +115,13 @@ class RateLimitMiddleware(BaseHTTPMiddleware):
     async def dispatch(self, request: Request, call_next):
         s = get_settings()
         path = request.url.path
-        if s.env == "test" or not path.startswith("/api") or path.startswith("/api/webhooks"):
+        if s.env == "test" or not path.startswith("/api"):
             return await call_next(request)
         is_auth = path.startswith("/api/auth/")
         limit = s.auth_rate_limit_per_minute if is_auth else s.rate_limit_per_minute
-        ip = (request.headers.get("x-forwarded-for", "").split(",")[0].strip()
-              or (request.client.host if request.client else "unknown"))
+        # Forwarded headers are client-controlled unless the proxy chain is explicitly trusted.
+        # The ASGI client address is the transport peer; don't let a caller rotate rate-limit buckets.
+        ip = request.client.host if request.client else "unknown"
         key = f"{ip}:{'auth' if is_auth else 'api'}"
         now = time.monotonic()
         with self.lock:
@@ -131,4 +144,64 @@ class SecurityHeadersMiddleware(BaseHTTPMiddleware):
         resp.headers.setdefault("X-Frame-Options", "DENY")
         resp.headers.setdefault("Referrer-Policy", "no-referrer")
         resp.headers.setdefault("Cache-Control", "no-store")
+        resp.headers.setdefault("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; base-uri 'none'")
+        if get_settings().is_prod:
+            resp.headers.setdefault("Strict-Transport-Security", "max-age=31536000; includeSubDomains")
         return resp
+
+
+class RequestSizeLimitMiddleware:
+    """Bound request bodies before FastAPI parses multipart, JSON, or webhook payloads."""
+
+    def __init__(self, app):
+        self.app = app
+
+    async def __call__(self, scope, receive, send):
+        if scope["type"] != "http" or not scope.get("path", "").startswith("/api"):
+            await self.app(scope, receive, send)
+            return
+
+        settings = get_settings()
+        upload_limit = max(1, min(settings.max_upload_mb, 25)) * 1024 * 1024 + 1024 * 1024
+        limit = upload_limit if scope["path"] == "/api/kb/upload" else 1024 * 1024
+        headers = {k.lower(): v for k, v in scope.get("headers", [])}
+        length = headers.get(b"content-length")
+        if length:
+            try:
+                if int(length) > limit:
+                    await self._reject(scope, receive, send, settings.is_prod)
+                    return
+            except ValueError:
+                await self._reject(scope, receive, send, settings.is_prod)
+                return
+
+        received = 0
+
+        async def limited_receive():
+            nonlocal received
+            message = await receive()
+            if message["type"] == "http.request":
+                received += len(message.get("body", b""))
+                if received > limit:
+                    raise _RequestTooLarge
+            return message
+
+        try:
+            await self.app(scope, limited_receive, send)
+        except _RequestTooLarge:
+            await self._reject(scope, receive, send, settings.is_prod)
+
+    @staticmethod
+    async def _reject(scope, receive, send, production):
+        body = b'{"detail":"Request body is too large"}'
+        headers = [(b"content-type", b"application/json"), (b"content-length", str(len(body)).encode()),
+                   (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
+                   (b"x-frame-options", b"DENY"), (b"referrer-policy", b"no-referrer")]
+        if production:
+            headers.append((b"strict-transport-security", b"max-age=31536000; includeSubDomains"))
+        await send({"type": "http.response.start", "status": 413, "headers": headers})
+        await send({"type": "http.response.body", "body": body})
+
+
+class _RequestTooLarge(Exception):
+    pass

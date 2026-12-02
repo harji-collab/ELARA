@@ -13,7 +13,7 @@ from .config import get_settings
 from .db import close_pool, system_tx
 from .maintenance import run_retention
 from .routers import admin, analytics, auth, billing, conversations, crm, integrations, kb, simulator, tenant
-from .security import RateLimitMiddleware, SecurityHeadersMiddleware
+from .security import RateLimitMiddleware, RequestSizeLimitMiddleware, SecurityHeadersMiddleware
 from .whatsapp import webhook
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -45,6 +45,7 @@ app = FastAPI(title="ELARA Agent API", version="1.0.0", lifespan=lifespan,
               description="Multi-tenant AI customer-support platform. Interactive docs: /docs",
               docs_url="/docs" if not s.is_prod else None, redoc_url=None, openapi_url="/openapi.json" if not s.is_prod else None)
 app.add_middleware(SecurityHeadersMiddleware)
+app.add_middleware(RequestSizeLimitMiddleware)
 app.add_middleware(RateLimitMiddleware)
 app.add_middleware(CORSMiddleware, allow_origins=[o.strip() for o in s.cors_origins.split(",") if o.strip()],
                    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"], allow_headers=["Authorization", "Content-Type", "X-Tenant-ID"])

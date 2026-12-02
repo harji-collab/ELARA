@@ -1,6 +1,7 @@
 """Secure document text extraction. Files are parsed in memory and only the extracted text is stored."""
 import io
 import re
+import zipfile
 
 ALLOWED = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
            ".txt": "text/plain", ".md": "text/markdown", ".csv": "text/csv"}
@@ -8,6 +9,34 @@ ALLOWED = {".pdf": "application/pdf", ".docx": "application/vnd.openxmlformats-o
 
 class ExtractionError(ValueError):
     pass
+
+
+def _validate_docx_archive(data: bytes) -> None:
+    """Bound DOCX ZIP expansion before python-docx parses its XML parts."""
+    max_entries = 2_000
+    max_uncompressed = 50 * 1024 * 1024
+    max_ratio = 100
+    try:
+        with zipfile.ZipFile(io.BytesIO(data)) as archive:
+            entries = archive.infolist()
+            if len(entries) > max_entries:
+                raise ExtractionError("DOCX archive contains too many files.")
+            total = 0
+            for entry in entries:
+                name = entry.filename.replace("\\", "/")
+                if name.startswith("/") or any(part == ".." for part in name.split("/")):
+                    raise ExtractionError("DOCX archive contains an unsafe path.")
+                if entry.flag_bits & 0x1:
+                    raise ExtractionError("Encrypted DOCX archives are not supported.")
+                total += entry.file_size
+                if total > max_uncompressed:
+                    raise ExtractionError("DOCX archive expands beyond the 50 MB processing limit.")
+                if entry.file_size and (entry.compress_size == 0 or entry.file_size / entry.compress_size > max_ratio):
+                    raise ExtractionError("DOCX archive compression ratio is too high.")
+    except ExtractionError:
+        raise
+    except (zipfile.BadZipFile, OSError, ValueError) as exc:
+        raise ExtractionError("This file is not a valid DOCX archive.") from exc
 
 
 def validate_upload(filename: str, data: bytes, max_mb: int) -> str:
@@ -24,6 +53,8 @@ def validate_upload(filename: str, data: bytes, max_mb: int) -> str:
         raise ExtractionError("This file is not a valid PDF.")
     if ext == ".docx" and not data.startswith(b"PK\x03\x04"):
         raise ExtractionError("This file is not a valid DOCX.")
+    if ext == ".docx":
+        _validate_docx_archive(data)
     if ext in (".txt", ".md", ".csv") and b"\x00" in data[:4096]:
         raise ExtractionError("This does not look like a text file.")
     return ext

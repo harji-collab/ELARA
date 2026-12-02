@@ -1,12 +1,13 @@
 import os
 import uuid
+from urllib.parse import urlparse
 
 os.environ.update({
     "ENV": "test",
     "DATABASE_URL": os.environ.get("TEST_DATABASE_URL", "postgresql://postgres@127.0.0.1:5433/tnai_test"),
     "AUTH_MODE": "local", "LLM_PROVIDER": "simulated", "GEMINI_API_KEY": "", "GROQ_API_KEY": "",
     "WHATSAPP_VERIFY_TOKEN": "verify-me", "WHATSAPP_APP_SECRET": "app-secret", "RAZORPAY_WEBHOOK_SECRET": "rzp-secret",
-    "RAZORPAY_KEY_ID": "", "RAZORPAY_KEY_SECRET": "", "SUPER_ADMIN_EMAILS": "root@example.org", "CRON_SECRET": "cron",
+    "RAZORPAY_KEY_ID": "", "RAZORPAY_KEY_SECRET": "", "CRON_SECRET": "cron",
 })
 
 import psycopg  # noqa: E402
@@ -17,13 +18,19 @@ from app import migrate  # noqa: E402
 from app.config import get_settings  # noqa: E402
 from app.db import system_tx  # noqa: E402
 from app.main import app  # noqa: E402
+from app.provision_admin import provision_platform_admin  # noqa: E402
 from app.seed import seed_faqs, seed_properties  # noqa: E402
 
 
 @pytest.fixture(scope="session", autouse=True)
 def database():
     url = get_settings().database_url
-    assert "test" in url, "tests must run against a dedicated test database"
+    parsed = urlparse(url)
+    host = (parsed.hostname or "").lower()
+    database_name = parsed.path.lstrip("/")
+    assert os.environ.get("TEST_DATABASE_URL"), "set TEST_DATABASE_URL explicitly to a dedicated local test database"
+    assert host in {"127.0.0.1", "localhost", "::1"} and database_name == "tnai_test", \
+        "tests may reset only the local tnai_test database"
     with psycopg.connect(url, autocommit=True) as conn:
         conn.execute("drop schema if exists public cascade; create schema public; drop schema if exists app cascade")
     migrate.run(url, quiet=True)
@@ -97,7 +104,10 @@ def other(client):
 
 @pytest.fixture(scope="session")
 def root(client):
-    return register(client, "root@example.org", "rootpassword1")
+    acc = register(client, "root@example.org", "rootpassword1")
+    user_id = acc.get("/api/me").json()["id"]
+    provision_platform_admin(user_id)
+    return acc
 
 
 def set_tenant(tenant_id, **cols):

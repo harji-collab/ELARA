@@ -1,16 +1,16 @@
-"""Demo data for local development and sales demos.
+"""Demo data for explicitly selected development or test environments.
 
-    python -m app.seed            # demo business + platform admin (local auth mode)
-Creates clearly fictional sample listings. Image links are placeholder photos, not real property pictures."""
+Run with ENV=development or ENV=test and provide DEMO_OWNER_EMAIL and
+DEMO_OWNER_PASSWORD through the process environment. This command never creates a
+platform administrator and never prints account credentials.
+"""
+import os
 import sys
 from datetime import datetime, timedelta, timezone
 
 from .db import system_tx, tenant_tx
 from .kb.indexer import index_document, upsert_profile_document
 from .security import hash_password
-
-DEMO_EMAIL, DEMO_PASSWORD = "demo.owner@example.com", "demo12345"
-ADMIN_EMAIL, ADMIN_PASSWORD = "platform.admin@example.com", "admin12345!"
 
 PROPERTIES = [
     ("P-1001", "Lakeview Residency", "Velachery", "Chennai", "sale", 4800000, 2, 980, ["Lift", "Covered parking", "24x7 security", "Power backup"],
@@ -68,6 +68,7 @@ def seed_faqs(tenant_id: str) -> None:
 
 
 def create_user(email: str, password: str, name: str) -> str:
+    _require_safe_demo_environment()
     with system_tx() as tx:
         return str(tx.one("insert into users (email, password_hash, full_name) values (%s,%s,%s) "
                           "on conflict (email) do update set full_name = excluded.full_name returning id",
@@ -92,8 +93,27 @@ def create_tenant(owner_id: str, name: str, slug: str, active: bool = True, plan
     return str(t["id"])
 
 
+def _require_safe_demo_environment() -> None:
+    """Require an explicit safe process environment; settings defaults do not count."""
+    environment = os.environ.get("ENV")
+    if environment not in {"development", "test"}:
+        raise RuntimeError("Demo seeding requires ENV to be explicitly set to development or test.")
+
+
+def _demo_credentials() -> tuple[str, str]:
+    _require_safe_demo_environment()
+    email = os.environ.get("DEMO_OWNER_EMAIL", "").strip().lower()
+    password = os.environ.get("DEMO_OWNER_PASSWORD", "")
+    if not email or not password:
+        raise RuntimeError("Demo seeding requires DEMO_OWNER_EMAIL and DEMO_OWNER_PASSWORD in the process environment.")
+    if len(password.encode("utf-8")) < 12 or len(password.encode("utf-8")) > 72:
+        raise RuntimeError("Demo owner password must be between 12 and 72 UTF-8 bytes.")
+    return email, password
+
+
 def seed_demo() -> str:
-    owner = create_user(DEMO_EMAIL, DEMO_PASSWORD, "Demo Owner")
+    email, password = _demo_credentials()
+    owner = create_user(email, password, "Demo Owner")
     tid = create_tenant(owner, "Chennai Homes Realty", "chennai-homes-realty")
     seed_properties(tid)
     seed_faqs(tid)
@@ -101,11 +121,14 @@ def seed_demo() -> str:
     return tid
 
 
-if __name__ == "__main__":
-    from .routers.admin import bootstrap_admin
+def main() -> None:
     tid = seed_demo()
-    bootstrap_admin(ADMIN_EMAIL, ADMIN_PASSWORD)
-    print(f"Demo business ready (tenant {tid})")
-    print(f"  Owner login : {DEMO_EMAIL} / {DEMO_PASSWORD}")
-    print(f"  Super admin : {ADMIN_EMAIL} / {ADMIN_PASSWORD}")
-    print("Local-auth demo credentials only. Change or remove them before any real deployment.", file=sys.stderr)
+    print(f"Demo business seeded (tenant {tid}). Credentials were not printed.")
+
+
+if __name__ == "__main__":
+    try:
+        main()
+    except RuntimeError as exc:
+        print(str(exc), file=sys.stderr)
+        raise SystemExit(2) from exc

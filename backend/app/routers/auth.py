@@ -59,6 +59,9 @@ def login(body: LoginIn, request: Request):
     with system_tx() as tx:
         u = tx.one("select id, email, password_hash from users where email = %s", [body.email.lower()])
         ok = verify_password(body.password, u["password_hash"] if u else None)
+        if ok and u and not u["password_hash"].startswith("$elara-sha256$"):
+            # Migrate pre-versioned bcrypt hashes after a successful legacy login.
+            tx.q("update users set password_hash = %s where id = %s", [hash_password(body.password), u["id"]])
         audit(tx, "auth.login" if ok else "auth.login_failed", actor=str(u["id"]) if u and ok else None,
               meta={} if ok else {"email": body.email.lower()}, ip=request.client.host if request.client else None)
     if not ok:

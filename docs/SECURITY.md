@@ -56,7 +56,8 @@ that quote customer text are stripped of that text in the platform-level log.
 - All credentials come from environment variables. The frontend receives only the Supabase URL and anon key.
 - Each business's WhatsApp access token is encrypted with Fernet (`ENCRYPTION_KEY`) before storage and is
   never returned by the API.
-- Passwords (local mode) are hashed with bcrypt.
+- Passwords (local mode) are hashed with bcrypt over a domain-separated SHA-256 digest, avoiding bcrypt's
+  72-byte input truncation. Existing bcrypt hashes are upgraded after the account's next successful login.
 - The Gemini API key is sent in a request header, not the URL.
 
 ## Webhooks
@@ -74,8 +75,11 @@ pages are rejected.
 
 ## Rate limiting and headers
 
-Per-IP sliding window (240/min API, 20/min auth endpoints; configurable). Responses carry `nosniff`,
-`X-Frame-Options: DENY`, `no-referrer` and `no-store`. API docs are disabled in production.
+In-process sliding window (240/min API, 20/min auth endpoints; configurable). It uses the transport peer
+address and ignores untrusted forwarded headers. Render's proxy may therefore group clients under one peer;
+use a trusted edge limiter or configure a verified proxy chain before scaling. Responses carry `nosniff`,
+`X-Frame-Options: DENY`, `no-referrer`, `no-store`, and a restrictive API CSP. Production responses add HSTS.
+Vercel adds the application CSP and HSTS. API docs are disabled in production.
 
 ## Audit logging
 

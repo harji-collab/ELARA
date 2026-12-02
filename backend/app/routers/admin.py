@@ -13,7 +13,6 @@ from ..db import jsonable, pool, system_tx, tenant_tx
 from ..deps import User, platform_admin
 from ..kb.embed import get_embedder
 from ..llm.factory import get_llm
-from ..security import hash_password
 
 router = APIRouter(prefix="/api/admin", tags=["admin"])
 
@@ -226,16 +225,3 @@ def support_conversation(tenant_id: str, conv_id: str, admin: User = Depends(pla
         msgs = tx.q("select direction, sender, type, body, status, error, created_at from messages where conversation_id = %s order by created_at", [conv_id])
         tools = tx.q("select tool, status, error, duration_ms, created_at from tool_executions where conversation_id = %s order by created_at", [conv_id])
     return jsonable({"messages": msgs, "tool_log": tools})
-
-
-class AdminIn(BaseModel):
-    email: str = Field(..., max_length=200)
-    password: str = Field(..., min_length=10, max_length=128)
-
-
-def bootstrap_admin(email: str, password: str) -> None:
-    """CLI helper: python -m app.seed --admin (local auth mode)."""
-    with system_tx() as tx:
-        u = tx.one("insert into users (email, password_hash, full_name) values (%s,%s,'Platform Admin') "
-                   "on conflict (email) do update set password_hash = excluded.password_hash returning id", [email.lower(), hash_password(password)])
-        tx.q("insert into platform_admins (user_id) values (%s) on conflict do nothing", [u["id"]])

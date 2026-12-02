@@ -9,4 +9,4 @@ WORKDIR /srv/backend
 RUN useradd -m app && chown -R app /srv
 USER app
 # Migrations are idempotent; they run before the server starts.
-CMD ["sh", "-c", "python -m app.migrate && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000} --proxy-headers --forwarded-allow-ips='*'"]
+CMD ["sh", "-c", "python -m app.migrate && uvicorn app.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

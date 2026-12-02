@@ -1,5 +1,6 @@
 """Central configuration. Every secret comes from the environment; nothing is hard-coded."""
 from functools import lru_cache
+from urllib.parse import urlparse
 
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -18,8 +19,8 @@ class Settings(BaseSettings):
     jwt_secret: str = "dev-only-change-me-dev-only-change-me"
     jwt_ttl_minutes: int = 720
     supabase_url: str = ""
+    supabase_anon_key: str = ""  # public project key used server-side only to verify email ownership when linking legacy users
     supabase_jwt_secret: str = ""  # legacy HS256 projects; leave empty to use JWKS
-    super_admin_emails: str = ""  # comma separated
 
     # --- encryption of tenant secrets at rest (Fernet key, urlsafe base64 32 bytes)
     encryption_key: str = ""
@@ -70,19 +71,29 @@ class Settings(BaseSettings):
             return "groq"
         return "simulated"
 
-    @property
-    def admin_emails(self) -> set[str]:
-        return {e.strip().lower() for e in self.super_admin_emails.split(",") if e.strip()}
-
     def validate_for_production(self) -> list[str]:
         problems = []
         if self.is_prod:
+            if self.auth_mode != "supabase":
+                problems.append("AUTH_MODE must be supabase in production")
+            origins = [o.strip() for o in self.cors_origins.split(",") if o.strip()]
+            if not origins or any(
+                o == "*" or urlparse(o).scheme != "https" or not urlparse(o).netloc
+                or urlparse(o).path not in ("", "/") or urlparse(o).query or urlparse(o).fragment
+                for o in origins
+            ):
+                problems.append("CORS_ORIGINS must contain only explicit HTTPS origins in production")
+            api_url = urlparse(self.public_api_url)
+            if api_url.scheme != "https" or not api_url.netloc:
+                problems.append("PUBLIC_API_URL must be an HTTPS URL in production")
             if self.jwt_secret.startswith(("dev-only", "change-me")) or len(self.jwt_secret) < 32:
                 problems.append("JWT_SECRET must be set in production")
             if not self.encryption_key:
                 problems.append("ENCRYPTION_KEY must be set in production")
             if self.auth_mode == "supabase" and not self.supabase_url:
                 problems.append("SUPABASE_URL is required when AUTH_MODE=supabase")
+            if self.auth_mode == "supabase" and not self.supabase_anon_key:
+                problems.append("SUPABASE_ANON_KEY is required when AUTH_MODE=supabase")
             if not self.whatsapp_app_secret:
                 problems.append("WHATSAPP_APP_SECRET must be set so webhook signatures can be verified")
         return problems
